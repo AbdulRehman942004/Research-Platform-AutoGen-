@@ -1,0 +1,22 @@
+# Secrets
+.env
+backend/.env
+
+# Generated reports
+backend/reports/
+reports/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
