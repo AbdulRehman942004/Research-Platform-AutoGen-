@@ -94,6 +94,22 @@ class StatusResponse(BaseModel):
     error: str | None = None
 
 
+class ReplyRequest(BaseModel):
+    """Body for ``POST /sessions/{session_id}/reply`` (HITL clarification answer)."""
+
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class CitationRef(BaseModel):
+    """A compact citation reference streamed to the frontend so it can turn
+    inline ``[n]`` markers into clickable links to the source."""
+
+    citation_id: int
+    title: str
+    url: str
+    source_type: str
+
+
 # --------------------------------------------------------------------------- #
 # Websocket message
 # --------------------------------------------------------------------------- #
@@ -108,8 +124,14 @@ class AgentMessage(BaseModel):
     - ``tool_running`` : a tool is currently executing (spinner).
     - ``tool_call``    : an agent requested a tool (shown as a tool card).
     - ``tool_result``  : a tool returned (shown as a compact result card).
+    - ``confidence``   : the Critic's latest confidence score (content =
+                          "score|threshold|loop|max").
+    - ``clarify``      : the Clarifier needs the user to answer ``questions``
+                          before research continues (HITL pause).
+    - ``sources``      : the current citation map (``sources``), used to make
+                          inline ``[n]`` markers clickable.
     - ``status``       : a system notice.
-    - ``error`` / ``done`` : terminal events.
+    - ``error`` / ``done`` / ``cancelled`` : terminal events.
     """
 
     type: Literal[
@@ -118,11 +140,17 @@ class AgentMessage(BaseModel):
         "tool_running",
         "tool_call",
         "tool_result",
+        "confidence",
+        "clarify",
+        "sources",
         "status",
         "error",
         "done",
+        "cancelled",
     ] = "message"
     agent: str
     content: str = ""
+    questions: list[str] = Field(default_factory=list)
+    sources: list[CitationRef] = Field(default_factory=list)
     timestamp: str = Field(default_factory=SourceMetadata.now_iso)
     report_ready: bool = False

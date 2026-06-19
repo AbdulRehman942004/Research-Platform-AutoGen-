@@ -32,7 +32,24 @@ Rules:
 5. Keep it focused and readable; this is a research report, not a list of search
    results.
 
-End your message with: "DRAFT READY — over to the Critic." """
+End your message with: "DRAFT READY — over to the Critic."
+
+--- Example draft shape ---
+# <Clear title answering the question>
+
+<1-2 sentence intro framing the answer.>
+
+## <Theme 1>
+<Claims, each with [n] citations.> [1][2]
+
+## <Theme 2>
+<More claims.> [3]
+
+## Conclusion
+<Short synthesis. No new facts.> [1][4]
+
+DRAFT READY — over to the Critic.
+--- End example ---"""
 
 
 def build_organizer(llm_config: dict | None = None) -> AssistantAgent:

@@ -1,6 +1,7 @@
 # Secrets
 .env
 backend/.env
+frontend/.env*.local
 
 # Generated reports
 backend/reports/
@@ -15,6 +16,13 @@ venv/
 env/
 .pytest_cache/
 .ruff_cache/
+
+# Node / Next.js (frontend)
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+*.tsbuildinfo
 
 # OS / editor
 .DS_Store

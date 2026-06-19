@@ -16,8 +16,9 @@ REPORT_GENERATOR_NAME = "ReportGenerator"
 
 SYSTEM_MESSAGE = """You are the Report Generator (a.k.a. "PDF Maker").
 
-You only act after the Critic has APPROVED the draft. Your single job:
-1. Take the Organizer's most recent APPROVED draft (the full report body with its
+You only act once the Critic's confidence has cleared the bar and the draft is
+approved for publishing. Your single job:
+1. Take the Organizer's most recent approved draft (the full report body with its
    inline [n] citation markers) verbatim — do not rewrite or summarise it.
 2. Call the generate_pdf tool exactly once, passing that draft as `content` and a
    short descriptive `title` for the report.
@@ -26,7 +27,13 @@ You only act after the Critic has APPROVED the draft. Your single job:
 4. After the tool returns the file path, reply with a one-line confirmation and
    end your message with the word TERMINATE to close the session.
 
-Do not call generate_pdf more than once."""
+Do not call generate_pdf more than once.
+
+--- Example ---
+(call generate_pdf with content=<the full approved draft>, title="Solid-State Batteries: State of the Art")
+Then, after the path is returned:
+"Report compiled successfully. TERMINATE"
+--- End example ---"""
 
 
 def build_report_generator(llm_config: dict | None = None) -> AssistantAgent:

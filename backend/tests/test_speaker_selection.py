@@ -2,19 +2,21 @@
 
 Drives the real ``build_speaker_selection`` routing function with synthetic
 GroupChat message states to confirm the pipeline order, the tool-execution
-routing, and that the Report Generator is unreachable until the Critic emits
-``APPROVED`` — all without calling an LLM.
+routing, and the confidence-gated revision loop (Report Generator stays
+unreachable until the Critic's confidence clears the threshold or the loop cap
+is hit) — all without calling an LLM.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from app.agents.critic import APPROVAL_TOKEN, CRITIC_NAME
+from app.agents.critic import CRITIC_NAME, parse_confidence
 from app.agents.group_chat import ADMIN_NAME, build_speaker_selection
 from app.agents.organizer import ORGANIZER_NAME
 from app.agents.report_generator import REPORT_GENERATOR_NAME
 from app.agents.researcher import RESEARCHER_NAME
+from app.config import get_settings
 
 
 def _agents() -> dict:
@@ -67,15 +69,42 @@ def test_full_pipeline_routing() -> None:
     # Organizer drafts -> Critic.
     assert select(org, _chat([{"role": "assistant", "content": "DRAFT READY"}])) is critic
 
-    # Critic without approval -> loops back to Researcher (NOT the Report Generator).
-    revise = select(critic, _chat([{"role": "assistant", "content": "Please add a source."}]))
+    # Critic low confidence -> loops back to Researcher (NOT the Report Generator).
+    revise = select(
+        critic, _chat([{"role": "assistant", "content": "Add a source. CONFIDENCE: 40"}])
+    )
     assert revise is researcher
 
-    # Critic approves -> Report Generator becomes reachable.
+    # Critic high confidence (>= threshold) -> Report Generator becomes reachable.
     approved = select(
-        critic, _chat([{"role": "assistant", "content": f"Looks good. {APPROVAL_TOKEN}"}])
+        critic, _chat([{"role": "assistant", "content": "Looks solid. CONFIDENCE: 88"}])
     )
     assert approved is report
+
+
+def test_confidence_parsing() -> None:
+    assert parse_confidence("CONFIDENCE: 85") == 85
+    assert parse_confidence("Confidence Score: 42/100") == 42
+    assert parse_confidence("confidence = 100") == 100
+    assert parse_confidence("no score here") is None
+    assert parse_confidence("CONFIDENCE: 250") == 100  # clamped
+
+
+def test_loop_cap_forces_completion() -> None:
+    """After max_critic_loops low-confidence reviews, routing proceeds to report."""
+    agents = _agents()
+    select = build_speaker_selection(agents)
+    critic, researcher, report = (
+        agents[CRITIC_NAME],
+        agents[RESEARCHER_NAME],
+        agents[REPORT_GENERATOR_NAME],
+    )
+    max_loops = get_settings().max_critic_loops
+    low = _chat([{"role": "assistant", "content": "Still gaps. CONFIDENCE: 10"}])
+    # The first (max_loops - 1) low reviews loop back; the last hits the cap.
+    for _ in range(max_loops - 1):
+        assert select(critic, low) is researcher
+    assert select(critic, low) is report
 
 
 def test_generate_pdf_result_routes_to_report_generator() -> None:
@@ -93,11 +122,11 @@ def test_generate_pdf_result_routes_to_report_generator() -> None:
     assert select(admin, _chat([pdf_call, pdf_result])) is report
 
 
-def test_report_generator_unreachable_before_approval() -> None:
-    """Across all non-approval critic messages, RG is never selected."""
+def test_report_generator_unreachable_below_threshold() -> None:
+    """Low-confidence reviews under the loop cap never select the Report Generator."""
     agents = _agents()
-    select = build_speaker_selection(agents)
     critic, report = agents[CRITIC_NAME], agents[REPORT_GENERATOR_NAME]
 
-    for content in ["needs more sources", "coverage is thin", "citation [2] missing"]:
+    for content in ["needs more sources CONFIDENCE: 30", "thin CONFIDENCE: 55", "CONFIDENCE: 79"]:
+        select = build_speaker_selection(agents)  # fresh loop counter each time
         assert select(critic, _chat([{"role": "assistant", "content": content}])) is not report

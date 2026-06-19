@@ -20,8 +20,6 @@ from app.tools.safety import UnsafeUrlError, validate_url
 
 logger = get_logger(__name__)
 
-_MAX_TEXT_CHARS = 8000  # keep tool output well within the model context budget
-
 # Browser-like headers: many sites reject non-browser User-Agents with 403.
 _BROWSER_HEADERS = {
     "User-Agent": (
@@ -65,7 +63,7 @@ def _http_get(url: str) -> httpx.Response:
     return resp
 
 
-def _extract(html: str) -> tuple[str, str | None, str | None, list[str]]:
+def _extract(html: str, max_chars: int) -> tuple[str, str | None, str | None, list[str]]:
     """Return (text, title, published_date, authors) parsed from HTML."""
     soup = BeautifulSoup(html, "lxml")
 
@@ -91,7 +89,7 @@ def _extract(html: str) -> tuple[str, str | None, str | None, list[str]]:
 
     body = soup.find("article") or soup.body or soup
     text = " ".join(body.get_text(separator=" ", strip=True).split())
-    return text[:_MAX_TEXT_CHARS], title, published, authors
+    return text[:max_chars], title, published, authors
 
 
 def make_fetch_url(store: MetadataStore):
@@ -122,11 +120,12 @@ def make_fetch_url(store: MetadataStore):
             logger.warning("fetch_url failed for %r: %s", safe_url, exc)
             return ToolResult(ok=False, error=f"Could not fetch page: {exc}").model_dump()
 
+        max_chars = get_settings().fetch_text_chars
         content_type = resp.headers.get("content-type", "")
         if "html" in content_type or not content_type:
-            text, title, published, authors = _extract(resp.text)
+            text, title, published, authors = _extract(resp.text, max_chars)
         else:
-            text, title, published, authors = resp.text[:_MAX_TEXT_CHARS], None, None, []
+            text, title, published, authors = resp.text[:max_chars], None, None, []
 
         record = store.add(
             source_type="web",

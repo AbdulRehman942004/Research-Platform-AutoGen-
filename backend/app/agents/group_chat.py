@@ -4,27 +4,32 @@ Wires the five agents together, registers the session-bound tools, and enforces
 the pipeline order:
 
     Admin → Researcher → (tool exec via Admin) → Researcher → Organizer →
-    Critic → [loop back to Researcher]  OR  [Critic APPROVED → ReportGenerator]
+    Critic → [confidence < threshold → loop back to Researcher]
+           OR [confidence ≥ threshold or loop cap reached → ReportGenerator]
     → (generate_pdf via Admin) → ReportGenerator → TERMINATE
 
-The Report Generator is unreachable until the Critic emits the literal token
-``APPROVED``. A custom ``speaker_selection_method`` (a plain function) encodes
-all of these transitions, including routing tool calls to the executor.
+The Report Generator is unreachable until the Critic's confidence score meets
+the threshold (or the revision-loop cap is hit). A custom
+``speaker_selection_method`` (a plain function) encodes all transitions,
+including routing tool calls to the executor and supporting mid-run cancellation.
 """
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 
 from autogen import (
     Agent,
+    AssistantAgent,
     GroupChat,
     GroupChatManager,
     UserProxyAgent,
     register_function,
 )
 
-from app.agents.critic import APPROVAL_TOKEN, CRITIC_NAME, build_critic
+from app.agents.context import build_context_transforms
+from app.agents.critic import CRITIC_NAME, build_critic, parse_confidence
 from app.agents.organizer import ORGANIZER_NAME, build_organizer
 from app.agents.report_generator import REPORT_GENERATOR_NAME, build_report_generator
 from app.agents.researcher import RESEARCHER_NAME, build_researcher
@@ -41,18 +46,32 @@ logger = get_logger(__name__)
 ADMIN_NAME = "Admin"
 
 
+class SessionCancelled(Exception):
+    """Raised inside the group chat when the user cancels the run."""
+
+
 class StreamingGroupChat(GroupChat):
     """GroupChat that emits every appended message through a callback.
 
     ``append`` is the single funnel all messages pass through, so overriding it
-    lets us stream each agent turn (including tool results) to the websocket.
+    lets us stream each agent turn (including tool results) to the websocket and
+    honour a mid-run cancellation request at the next message boundary.
     """
 
-    def __init__(self, *args, on_message: Callable[[str, dict], None] | None = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        on_message: Callable[[str, dict], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self._on_message = on_message
+        self._cancel_event = cancel_event
 
     def append(self, message: dict, speaker: Agent) -> None:
+        if self._cancel_event is not None and self._cancel_event.is_set():
+            raise SessionCancelled
         super().append(message, speaker)
         if self._on_message is not None:
             try:
@@ -84,20 +103,27 @@ def _is_tool_result(msg: dict) -> bool:
 def build_speaker_selection(
     agents: dict[str, Agent],
     on_event: Callable[[str, str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Callable[[Agent, GroupChat], Agent]:
     """Build the speaker-selection function enforcing the research pipeline.
 
     ``agents`` maps role names to agent instances. ``on_event(type, agent,
-    content)`` (optional) is fired to surface live UI indicators: ``thinking``
-    when an LLM agent is about to compose a reply, and ``tool_running`` when a
-    tool is about to execute. The returned function is the
-    ``speaker_selection_method`` handed to the GroupChat.
+    content)`` (optional) surfaces live UI indicators (``thinking``,
+    ``tool_running``, and ``confidence`` after each Critic review). The Critic's
+    confidence score gates progression: research loops back until the score
+    meets the configured threshold or the loop cap is reached.
     """
     admin = agents[ADMIN_NAME]
     researcher = agents[RESEARCHER_NAME]
     organizer = agents[ORGANIZER_NAME]
     critic = agents[CRITIC_NAME]
     report_generator = agents[REPORT_GENERATOR_NAME]
+
+    settings = get_settings()
+    threshold = settings.confidence_threshold
+    max_loops = settings.max_critic_loops
+    # Mutable counter shared across calls (closure state).
+    state = {"critic_loops": 0}
 
     def decide(last_speaker: Agent, messages: list[dict]) -> Agent:
         if not messages:
@@ -126,13 +152,33 @@ def build_speaker_selection(
         if last_speaker is organizer:
             return critic
 
-        # 6) Critic: approval unlocks the Report Generator; otherwise loop back.
+        # 6) Critic: confidence gate decides proceed vs. revise.
         if last_speaker is critic:
-            content = (last.get("content") or "").upper()
-            if APPROVAL_TOKEN in content:
-                logger.info("Critic APPROVED — routing to Report Generator.")
+            content = last.get("content") or ""
+            confidence = parse_confidence(content)
+            state["critic_loops"] += 1
+            loops = state["critic_loops"]
+            score = confidence if confidence is not None else 0
+            if on_event is not None:
+                on_event("confidence", CRITIC_NAME, f"{score}|{threshold}|{loops}|{max_loops}")
+            if confidence is not None and confidence >= threshold:
+                logger.info("Critic confidence %d ≥ %d — proceeding to report.", score, threshold)
                 return report_generator
-            logger.info("Critic requested revisions — looping back to Researcher.")
+            if loops >= max_loops:
+                logger.info(
+                    "Critic loop cap reached (%d/%d) at confidence %d — proceeding.",
+                    loops,
+                    max_loops,
+                    score,
+                )
+                return report_generator
+            logger.info(
+                "Critic confidence %d < %d (loop %d/%d) — revising.",
+                score,
+                threshold,
+                loops,
+                max_loops,
+            )
             return researcher
 
         # 7) Report Generator spoke without a tool call (post-PDF confirmation).
@@ -143,6 +189,8 @@ def build_speaker_selection(
         return researcher
 
     def select_speaker(last_speaker: Agent, groupchat: GroupChat) -> Agent:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SessionCancelled
         messages = groupchat.messages
         nxt = decide(last_speaker, messages)
         if on_event is not None:
@@ -164,11 +212,24 @@ def _is_termination_msg(msg: dict) -> bool:
     return isinstance(content, str) and "TERMINATE" in content.upper()
 
 
+def _attach_context_limit(agent: AssistantAgent) -> None:
+    """Cap the accumulated history each agent sends to the model per turn.
+
+    The GroupChat passes the full message history to every agent; on a low
+    tokens-per-minute plan that can exceed the provider limit in a single
+    request. The transform chain keeps the original task plus recent turns,
+    clips oversized messages (e.g. long page fetches), and repairs tool-call
+    pairing so the truncated history stays valid.
+    """
+    build_context_transforms().add_to_agent(agent)
+
+
 def build_group_chat(
     session_id: str,
     store: MetadataStore,
     on_message: Callable[[str, dict], None] | None = None,
     on_event: Callable[[str, str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[UserProxyAgent, GroupChatManager]:
     """Assemble the agents, tools and manager for one research session.
 
@@ -192,8 +253,12 @@ def build_group_chat(
 
     researcher = build_researcher(llm_config)
     organizer = build_organizer(llm_config)
-    critic = build_critic(llm_config)
+    critic = build_critic(settings.critic_llm_config())  # Anthropic / Claude
     report_generator = build_report_generator(llm_config)
+
+    # Keep each per-turn request within the provider's tokens-per-minute budget.
+    for agent in (researcher, organizer, critic, report_generator):
+        _attach_context_limit(agent)
 
     # Register retrieval tools: Researcher proposes, Admin executes.
     register_function(
@@ -238,9 +303,10 @@ def build_group_chat(
         agents=list(agents.values()),
         messages=[],
         max_round=settings.max_rounds,
-        speaker_selection_method=build_speaker_selection(agents, on_event),
+        speaker_selection_method=build_speaker_selection(agents, on_event, cancel_event),
         send_introductions=True,
         on_message=on_message,
+        cancel_event=cancel_event,
     )
 
     manager = GroupChatManager(

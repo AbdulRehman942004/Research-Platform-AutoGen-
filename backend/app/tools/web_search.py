@@ -21,7 +21,8 @@ from app.tools.rate_limit import RateLimiter
 logger = get_logger(__name__)
 
 _RATE_LIMITER = RateLimiter(min_interval=1.0)
-_MAX_RESULTS = 6
+_MAX_RESULTS = 4
+_SNIPPET_CHARS = 240  # cap snippet length to keep tool output small
 
 
 def _domain(url: str) -> str:
@@ -121,7 +122,9 @@ def make_web_search(store: MetadataStore):
         if not hits:
             return ToolResult(ok=False, error="No results found.").model_dump()
 
-        content_lines = [f"[{h.citation_id}] {h.title} — {h.url}\n    {h.snippet}" for h in hits]
+        content_lines = [
+            f"[{h.citation_id}] {h.title} — {h.url}\n    {h.snippet[:_SNIPPET_CHARS]}" for h in hits
+        ]
         return ToolResult(
             ok=True,
             content="\n".join(content_lines),

@@ -11,18 +11,17 @@ Endpoints
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
-from app.api.session_store import session_manager
+from app.api.session_store import SessionStatus, session_manager
 from app.config import get_settings
 from app.logging_config import get_logger
 from app.models.schemas import (
     AgentMessage,
+    ReplyRequest,
     ResearchRequest,
     ResearchResponse,
     StatusResponse,
@@ -32,14 +31,14 @@ logger = get_logger(__name__)
 
 app = FastAPI(title="Multi-Agent Research Platform", version="0.1.0")
 
+# The Next.js frontend runs on its own port (default :3000) and calls this API
+# (default :8000) cross-origin, so permissive CORS is required.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent.parent / "frontend"
 
 
 @app.on_event("startup")
@@ -68,6 +67,38 @@ async def status(session_id: str) -> StatusResponse:
     session = session_manager.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Unknown session.")
+    return StatusResponse(
+        session_id=session_id,
+        status=session.status.value,
+        report_ready=session.report_ready,
+        error=session.error,
+    )
+
+
+@app.post("/sessions/{session_id}/reply", response_model=StatusResponse)
+async def reply(session_id: str, req: ReplyRequest) -> StatusResponse:
+    """Submit the user's answer to a pending clarification (HITL)."""
+    session = session_manager.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Unknown session.")
+    if session.status is not SessionStatus.AWAITING_INPUT:
+        raise HTTPException(status_code=409, detail="Session is not awaiting input.")
+    session_manager.submit_reply(session, req.text.strip())
+    return StatusResponse(
+        session_id=session_id,
+        status=session.status.value,
+        report_ready=session.report_ready,
+        error=session.error,
+    )
+
+
+@app.post("/sessions/{session_id}/cancel", response_model=StatusResponse)
+async def cancel(session_id: str) -> StatusResponse:
+    """Request cancellation of a running session."""
+    session = session_manager.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Unknown session.")
+    session_manager.cancel(session)
     return StatusResponse(
         session_id=session_id,
         status=session.status.value,
@@ -116,7 +147,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
                 continue
             message: AgentMessage = await queue.get()
             await websocket.send_json(message.model_dump())
-            if message.type in ("done", "error"):
+            if message.type in ("done", "error", "cancelled"):
                 break
     except WebSocketDisconnect:
         logger.info("Client disconnected from session %s", session_id)
@@ -130,8 +161,3 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok"}
-
-
-# Serve the static frontend at the root. Mounted last so API routes win.
-if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

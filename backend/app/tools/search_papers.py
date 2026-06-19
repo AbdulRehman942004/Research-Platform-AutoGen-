@@ -19,7 +19,7 @@ from app.tools.rate_limit import RateLimiter
 logger = get_logger(__name__)
 
 _RATE_LIMITER = RateLimiter(min_interval=3.0)  # arXiv asks for >= 3s between calls
-_MAX_RESULTS = 6
+_MAX_RESULTS = 4
 # Use HTTPS: the http:// endpoint now 301-redirects, and httpx does not follow
 # redirects by default.
 _ARXIV_API = "https://export.arxiv.org/api/query"
@@ -53,7 +53,7 @@ def _parse_feed(xml: str) -> list[dict]:
             {
                 "title": " ".join(entry.get("title", "").split()),
                 "url": entry.get("link", ""),
-                "summary": " ".join(entry.get("summary", "").split())[:600],
+                "summary": " ".join(entry.get("summary", "").split())[:300],
                 "authors": [a.get("name", "") for a in entry.get("authors", [])],
                 "published": entry.get("published"),  # ISO 8601 from arXiv
             }

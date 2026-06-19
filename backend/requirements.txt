@@ -1,5 +1,23 @@
 ag2==0.7.4
+anthropic==0.42.0
+beautifulsoup4==4.12.3
+ddgs==9.14.4
+fastapi==0.115.6
+feedparser==6.0.11
+httpx==0.28.1
+lxml==5.3.0
+openai==1.59.6
+pyautogen==0.7.4
+pydantic==2.10.4
+pydantic-settings==2.7.1
+python-dotenv==1.0.1
+reportlab==4.2.5
+tenacity==9.0.0
+uvicorn==0.34.0
+websockets==14.1
+ag2==0.7.4
 annotated-types==0.7.0
+anthropic==0.42.0
 anyio==4.14.0
 asyncer==0.0.8
 beautifulsoup4==4.12.3
@@ -49,8 +67,7 @@ PyYAML==6.0.3
 regex==2026.5.9
 reportlab==4.2.5
 requests==2.34.2
-# Editable install with no version control (research-platform-backend==0.1.0)
--e /home/lenovo/Desktop/Research Plateform (AutoGen)/backend
+-e git+https://github.com/AbdulRehman942004/Research-Platform-AutoGen-.git@4365d8dad3a376f4505477048f742f2829d6b8db#egg=research_platform_backend&subdirectory=backend
 ruff==0.8.6
 sgmllib3k==1.0.0
 sniffio==1.3.1

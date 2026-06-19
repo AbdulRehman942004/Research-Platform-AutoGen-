@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
     "ag2==0.7.4",
     "openai==1.59.6",
+    "anthropic==0.42.0",
     "fastapi==0.115.6",
     "uvicorn[standard]==0.34.0",
     "websockets==14.1",
@@ -44,6 +45,11 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+# Agent modules contain long system-prompt / few-shot string literals that
+# cannot be wrapped without changing the prompt text.
+[tool.ruff.lint.per-file-ignores]
+"app/agents/*.py" = ["E501"]
 
 [tool.black]
 line-length = 100
